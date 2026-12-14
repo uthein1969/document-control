@@ -2,8 +2,8 @@ import express, { type Express, type Request, type Response, type NextFunction }
 import crypto from 'crypto';
 import path from 'path';
 import multer from 'multer';
-import { db, initDb, isRemoteTurso } from './db.ts';
-import { hashPassword, verifyPassword, createSessionToken, verifySessionToken } from './auth.ts';
+import { db, initDb, isRemoteTurso } from './db.js';
+import { hashPassword, verifyPassword, createSessionToken, verifySessionToken } from './auth.js';
 
 type Role = 'staff' | 'manager' | 'director' | 'admin';
 
@@ -152,11 +152,19 @@ export function createApiApp(): Express {
     } catch (err: unknown) {
       console.error('Database initialization error:', err);
       const message =
-        err instanceof Error && err.message.includes('TURSO_DATABASE_URL')
+        err instanceof Error &&
+        (err.message.includes('TURSO_DATABASE_URL') || err.message.includes('TURSO_AUTH_TOKEN'))
           ? err.message
           : 'Database connection failed.';
       res.status(500).json({ error: message });
     }
+  });
+
+  app.get('/api/health', (_req: Request, res: Response) => {
+    res.json({
+      ok: true,
+      dbMode: isRemoteTurso ? 'turso' : 'local',
+    });
   });
 
   // ============================================

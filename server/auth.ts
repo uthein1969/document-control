@@ -3,11 +3,20 @@ import { promisify } from 'util';
 
 const scryptAsync = promisify(crypto.scrypt);
 
-// Read signing secret from environment with an ephemeral in-memory fallback
-const TOKEN_SECRET =
-  process.env.SESSION_SECRET && process.env.SESSION_SECRET.length >= 16
-    ? process.env.SESSION_SECRET
-    : crypto.randomBytes(32).toString('hex');
+// Read signing secret from environment; derive a consistent server-side key from TURSO_AUTH_TOKEN if SESSION_SECRET is omitted (keeps multi-instance serverless sessions valid)
+function resolveTokenSecret(): string {
+  const sessionSecret = process.env.SESSION_SECRET?.trim();
+  if (sessionSecret && sessionSecret.length >= 16) {
+    return sessionSecret;
+  }
+  const tursoToken = process.env.TURSO_AUTH_TOKEN?.trim();
+  if (tursoToken) {
+    return crypto.createHmac('sha256', 'docuflow-session-signing-v1').update(tursoToken).digest('hex');
+  }
+  return crypto.randomBytes(32).toString('hex');
+}
+
+const TOKEN_SECRET = resolveTokenSecret();
 
 const TOKEN_TTL_MS = 1000 * 60 * 60 * 12; // 12 hours
 

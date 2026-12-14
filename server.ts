@@ -2,8 +2,8 @@ import 'dotenv/config';
 import express from 'express';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
-import { createApiApp } from './server/app.ts';
-import { initDb } from './server/db.ts';
+import { createApiApp } from './server/app.js';
+import { initDb } from './server/db.js';
 
 async function startServer() {
   await initDb();

@@ -1,32 +1,77 @@
-import { createClient, type Client } from '@libsql/client';
+import { createClient as createWebClient, type Client } from '@libsql/client/web';
 
-const tursoUrl = process.env.TURSO_DATABASE_URL?.trim();
-const tursoAuthToken = process.env.TURSO_AUTH_TOKEN?.trim();
+function getTursoConfig() {
+  const url = process.env.TURSO_DATABASE_URL?.trim() || '';
+  const authToken = process.env.TURSO_AUTH_TOKEN?.trim() || '';
+  return { url, authToken };
+}
 
-export const isRemoteTurso = Boolean(tursoUrl);
+export const isRemoteTurso = Boolean(process.env.TURSO_DATABASE_URL?.trim());
 
 let clientInstance: Client | null = null;
+let clientPromise: Promise<Client> | null = null;
 
-function getClient(): Client {
+async function ensureClient(): Promise<Client> {
   if (clientInstance) return clientInstance;
+  if (clientPromise) return clientPromise;
 
-  if (!tursoUrl && process.env.VERCEL) {
-    throw new Error(
-      'TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be configured in Vercel Environment Variables.'
-    );
-  }
+  clientPromise = (async () => {
+    const { url, authToken } = getTursoConfig();
 
-  const databaseUrl = tursoUrl || 'file:./local-turso.db';
-  clientInstance = createClient({
-    url: databaseUrl,
-    ...(tursoUrl && tursoAuthToken ? { authToken: tursoAuthToken } : {}),
+    if (!url && process.env.VERCEL) {
+      throw new Error(
+        'TURSO_DATABASE_URL and TURSO_AUTH_TOKEN must be configured in Vercel Environment Variables.'
+      );
+    }
+
+    if (url) {
+      if (url.startsWith('libsql://') && !authToken) {
+        throw new Error(
+          'TURSO_AUTH_TOKEN must be configured in Environment Variables for remote Turso connections.'
+        );
+      }
+
+      // Use pure-JS @libsql/client/web for remote Turso URLs (works reliably on Vercel Serverless without native binaries)
+      clientInstance = createWebClient({
+        url,
+        ...(authToken ? { authToken } : {}),
+      });
+      return clientInstance;
+    }
+
+    // Local development fallback (file:./local-turso.db) using dynamic import so Vercel never traces native binaries
+    const localPkg = ['@libsql', 'client'].join('/');
+    const mod = (await import(/* @vite-ignore */ localPkg)) as {
+      createClient: (config: { url: string }) => Client;
+    };
+    clientInstance = mod.createClient({ url: 'file:./local-turso.db' });
+    return clientInstance;
+  })().catch((err) => {
+    clientPromise = null;
+    throw err;
   });
+
+  return clientPromise;
+}
+
+function getClientSync(): Client {
+  if (!clientInstance) {
+    const { url, authToken } = getTursoConfig();
+    if (url) {
+      clientInstance = createWebClient({
+        url,
+        ...(authToken ? { authToken } : {}),
+      });
+      return clientInstance;
+    }
+    throw new Error('Database client not initialized. Ensure initDb() completes before querying.');
+  }
   return clientInstance;
 }
 
 export const db: Client = new Proxy({} as Client, {
   get(_target, prop, receiver) {
-    const client = getClient();
+    const client = getClientSync();
     const value = Reflect.get(client, prop, receiver);
     return typeof value === 'function' ? value.bind(client) : value;
   },
@@ -38,8 +83,13 @@ export async function initDb(): Promise<void> {
   if (initPromise) return initPromise;
 
   initPromise = (async () => {
-    const client = getClient();
-    await client.execute('PRAGMA foreign_keys = ON');
+    const client = await ensureClient();
+
+    try {
+      await client.execute('PRAGMA foreign_keys = ON');
+    } catch {
+      // Ignore PRAGMA errors on remote HTTP/Hrana endpoints that manage foreign keys per-connection
+    }
 
     const statements = [
       `CREATE TABLE IF NOT EXISTS profiles (
@@ -110,8 +160,8 @@ export async function initDb(): Promise<void> {
     }
 
     console.log(
-      isRemoteTurso
-        ? 'Connected to remote Turso database and initialized schema.'
+      getTursoConfig().url
+        ? 'Connected to remote Turso database via web client and initialized schema.'
         : 'TURSO_DATABASE_URL not set; running with local libSQL database (local-turso.db).'
     );
   })().catch((err) => {
